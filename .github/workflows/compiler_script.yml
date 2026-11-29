@@ -1,0 +1,56 @@
+name: compiler-script
+on:
+  push:
+    branches: [ci/compiler-script]
+  workflow_dispatch:
+jobs:
+  compile:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Deps
+        run: |
+          sudo apt-get update -y >/dev/null 2>&1 || true
+          sudo apt-get install -y -q build-essential cmake ninja-build pkg-config gcc-multilib g++-multilib libc6-dev-i386 libssl-dev autoconf automake libtool bison flex unzip zip >/dev/null 2>&1 || true
+      - name: Compile
+        run: |
+          set -o pipefail
+          KIND=""; DIR="."
+          for d in . backend frontend server core src app; do
+            [ -d "$d" ] || continue
+            if [ -f "$d/go.mod" ] && [ -z "$KIND" ]; then KIND=go; DIR="$d"; fi
+            if [ -f "$d/Cargo.toml" ] && [ -z "$KIND" ]; then KIND=cargo; DIR="$d"; fi
+            if [ -f "$d/pom.xml" ] && [ -z "$KIND" ]; then KIND=maven; DIR="$d"; fi
+            if [ -f "$d/build.gradle" ] && [ -z "$KIND" ]; then KIND=gradle; DIR="$d"; fi
+          done
+          if [ -z "$KIND" ]; then
+            for d in . backend frontend server core src app; do
+              [ -d "$d" ] || continue
+              if [ -f "$d/CMakeLists.txt" ] && [ -z "$KIND" ]; then KIND=cmake; DIR="$d"; fi
+            done
+          fi
+          if [ -z "$KIND" ]; then
+            for d in . backend frontend server core src app; do
+              [ -d "$d" ] || continue
+              if [ -f "$d/package.json" ] && [ -z "$KIND" ]; then KIND=node; DIR="$d"; fi
+              if [ -f "$d/pyproject.toml" ] && [ -z "$KIND" ]; then KIND=python; DIR="$d"; fi
+              if [ -f "$d/setup.py" ] && [ -z "$KIND" ]; then KIND=python; DIR="$d"; fi
+            done
+          fi
+          if [ -z "$KIND" ] && { [ -f Makefile ] || [ -f makefile ]; }; then KIND=make; DIR=.; fi
+          echo "kind=$KIND dir=$DIR"
+          cd "$DIR"
+          case "$KIND" in
+            go) go env -w GOFLAGS=-mod=mod; go build ./... 2>&1 | tail -n 90 ;;
+            cargo) rustup default stable >/dev/null 2>&1 || true; cargo check --workspace --all-targets 2>&1 | tail -n 90 ;;
+            maven) mvn -B -DskipTests package 2>&1 | tail -n 90 ;;
+            gradle) chmod +x gradlew 2>/dev/null || true; ./gradlew build -x test 2>&1 | tail -n 90 ;;
+            cmake) cmake -S . -B build -DCMAKE_BUILD_TYPE=Release 2>&1 | tail -n 60 && cmake --build build -j 2 2>&1 | tail -n 90 ;;
+            node) (npm ci 2>&1 || npm install --no-audit --no-fund 2>&1) | tail -n 40; npm run build --if-present 2>&1 | tail -n 90 ;;
+            python) python -m pip install --upgrade pip build wheel >/dev/null; (python -m build 2>&1 || python -m compileall -q . 2>&1) | tail -n 90 ;;
+            make) if [ -f Kconfig ] || [ -d arch ]; then make defconfig 2>&1 | tail -n 20 || true; make -j2 prepare modules_prepare 2>&1 | tail -n 40; else make -j2 2>&1 | tail -n 90; fi ;;
+            *) echo "no build system detected"; ls -la ;;
+          esac
